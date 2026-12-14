@@ -101,30 +101,58 @@ local outbox, like notes and cards). Every row belongs to a user and a language.
 Writes are operations with a client operation id (idempotent, as review operations are):
 `mark`, `unmark`, `link`, `unlink`, `addForm`, `removeForm`, `addLemma`, `setMeaning`.
 
-### State
+### Data and state: who works out what
 
-A lemma's state is worked out where the cards are:
+KelmaSync stores and syncs data; it works nothing out. A word's state is worked out by
+whoever uses the data, always with the same code (`@kelma/words`, below):
 
-1. the most advanced state among the cards of its linked notes (new < learning < young <
-   mature), suspended cards left out;
-2. the learner's mark, when it is newer than the newest of those cards' reviews, or when it is
-   `ignored` (ignored always wins);
-3. nothing: the word isn't the learner's.
+```
+Kelma Review ─────────────────────────────▶ KelmaSync      (its own copy, offline; Kotlin port)
+kelmaimmersion.com ┐
+the Immersion app  ├──▶ Immersion API ────▶ KelmaSync      (the API works state out for all three)
+the extension      ┘    (signed in to Kelma)
+the extension, without Kelma ─────────────▶ KelmaSync, KelmaConnect or its own store (works it out itself)
+```
 
-A form's state is its lemma's. A written word with several candidate lemmas takes the state of
-the learner's candidate (the one with a mark or a link) when there is one, else none.
+**KelmaSync returns data only.** `GET /words/data?language=…` returns, with a cursor:
+marks, links, form corrections, the learner's own lemmas, meanings, and the schedule of every
+card of a linked note (note guid, card id, phase, scheduled days, suspended, last review).
+`GET /words/data/changes?language=…&since=<cursor>` returns the rows that changed since,
+cards included when a review, suspension, deletion or move changed them (the projection
+knows). `POST /words/ops` takes the operations above. No states, no lexicon.
 
-KelmaSync works states out from its cards and projections; Kelma Review from its own
-collection, offline. Neither stores them.
+**State, worked out from that data** (`@kelma/words`):
 
-### Changes
+1. A card's stage is Kelma Review's: *Unreviewed* (no schedule), *In Review* (in its steps),
+   *Memorizing* (in review, under 21 days apart), *Stable* (21 days or more). Suspended cards
+   don't count.
+2. A lemma's state is the furthest stage among the cards of its linked notes, unless the
+   learner's mark is newer than those cards' last review (then the mark), or the mark is
+   *ignored* (always the mark). No mark and no linked note: not the learner's word.
+3. A written word takes the state of its lemma: the lexicon (and the learner's corrections)
+   give its candidate lemmas; the learner's candidate wins (the one with a state); how sure
+   that is comes with it (the lexicon's confidence: plain Arabic شرب can be شْرَب or شرّب).
+4. A word whose lemma isn't the learner's gets the new-lemma dot.
 
-`GET /words/snapshot?language=…` returns the lexicon version, marks, links, forms, user lemmas,
-meanings, every linked lemma's state, and a cursor. `GET /words/changes?language=…&since=<cursor>`
-returns what changed since: rows, and states that changed because a card was reviewed,
-suspended, deleted or moved (the projection already knows when). Clients ask for changes when
-they come back into view and while a video plays (cheap: usually empty); a later version may
-stream them.
+**The Immersion API works state out for the Immersion apps,** so the web panel, the app and
+the signed-in extension show exactly the same thing and carry no rules of their own. It keeps
+each learner's data from KelmaSync (snapshot, then changes), loads the lexicon, and answers:
+
+| Endpoint | Answer |
+|---|---|
+| `GET /words/states?language=…` | every lemma of the learner's with its state, and a cursor |
+| `POST /words/resolve` (a subtitle file's id, a text, or lines) | each line's words (their spans), each word's candidate lemmas, the learner's, its state, how sure, and whether it gets a new-lemma dot |
+| `GET /words/states/changes?since=…` | lemma states that changed (a review, a mark, a link), from KelmaSync's data changes |
+| `GET /words/explain?language=…&word=…` | why a word has its state: its lemma, its mark, its notes and their cards |
+| `POST /words/ops` | passed to KelmaSync; the answer carries the lemmas' new states |
+
+The apps render: a word's lemma (from `resolve`) looks up that lemma's state (from `states`),
+and a change only updates the state map. When the learner acts (marks a word, accepts a card),
+the app sets that lemma's state at once and the answer confirms it. The Immersion app keeps the
+last `resolve` and `states` for a video, so it shows colours offline and queues operations.
+
+**Kelma Review** is a KelmaSync client like the API: it has the data (synced tables) and works
+states out itself, offline, with the Kotlin port.
 
 ## The rules package
 
@@ -138,19 +166,21 @@ Kelma Review:
 - a word's state from the learner's data (the rules above);
 - the new-lemma dots (a word whose lemma isn't the learner's).
 
-It replaces the copied files (word keys, new-lemma keys, known-word merging) in every
-JavaScript client. Fixtures shared with the Kotlin port keep the two the same.
+It runs in the Immersion API, the extension (without Kelma) and, ported, in Kelma Review: the
+three places that work state out. The Immersion apps carry none of it; the copied files (word
+keys, new-lemma keys, known-word merging) leave them. Fixtures shared with the Kotlin port keep
+the two the same.
 
 ## Who does what
 
-| | Reads | Writes |
-|---|---|---|
-| **KelmaSync** | — | owns the tables, works out states, serves snapshot and changes, searches notes for the linker (its own SQL over note fields; the card mirror goes away) |
-| **Kelma Review** | its database (synced) and the lexicon, offline | operations through its outbox; a Words view (lemmas, forms, notes, state), linking from Browse, the editor's word |
-| **Immersion API** | proxies the words endpoints for Immersion clients (their existing bearer), as it already proxies review endpoints | Card Maker: creates the note and its link in one step; Auto Meaning |
-| **kelmaimmersion.com, the Immersion app** | snapshot and changes through the API, the lexicon, `@kelma/words` | operations through the API |
-| **The extension** | a Kelma account: as the Immersion clients. KelmaSync without Kelma: KelmaSync's words endpoints. Kelma Review or Anki on the computer: KelmaConnect's. Nothing: a local store with the same tables. | the same paths |
-| **KelmaConnect** | Kelma Review's tables | the same operations, so the extension without an account uses the real model |
+| | Data | Works out state | Shows |
+|---|---|---|---|
+| **KelmaSync** | owns the tables and the cards; serves data and changes; searches notes for the linker (its own SQL; the card mirror goes away) | — | — |
+| **Immersion API** | keeps each learner's data from KelmaSync; Card Maker creates the note and its link in one step; Auto Meaning | for kelmaimmersion.com, the Immersion app and the signed-in extension (`@kelma/words`, the lexicon) | — |
+| **kelmaimmersion.com, the Immersion app, the extension signed in to Kelma** | — | — | `resolve` + `states` from the API; operations through it |
+| **Kelma Review** | its synced tables; operations through its outbox | itself, offline (Kotlin port) | Words view (lemmas, forms, notes, state), linking from Browse, the editor's word |
+| **The extension without Kelma** | KelmaSync's data endpoints (another server), KelmaConnect's (Kelma Review or Anki on the computer), or its own store with the same tables | itself (`@kelma/words`) | the same views |
+| **KelmaConnect** | serves Kelma Review's word tables and the same operations | — | — |
 
 What goes away: per-word copies of card state and its refresh, the card mirror and its jobs,
 per-learner Auto Forms, AI word guessing for imported decks (links from the lexicon instead;
@@ -180,10 +210,10 @@ Each step ships on rolling first and is checked there before production.
 
 1. **`@kelma/words` and the lexicon loader**, with fixtures, and the Kotlin port. Nothing
    changes for learners.
-2. **KelmaSync**: the tables (one migration), operations, snapshot and changes, state from cards,
-   note search. Tested against a copy of a real collection.
-3. **The move and the compatibility layer**: the migration tool; the Immersion API's word
-   endpoints answered from the new model; the API proxies the new endpoints.
+2. **KelmaSync**: the tables (one migration), operations, data and changes (cards of linked
+   notes included), note search. Tested against a copy of a real collection.
+3. **The Immersion API**: the learner's data from KelmaSync, states, `resolve`, changes,
+   `explain`; the migration tool; its current word endpoints answered from the new model.
 4. **Clients**: kelmaimmersion.com and the extension, then the Immersion app (store release),
    then Kelma Review (Words view, sync of the tables; store release) and KelmaConnect.
 5. **Removal**: the old store's writes, the card mirror, state refresh, Auto Forms, polling.
