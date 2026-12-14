@@ -1,8 +1,8 @@
 # Words: one model for what a learner knows
 
 Status: design, for review. Applies to KelmaSync, the Immersion API, the kelmaimmersion.com
-panel, the Immersion app and the Kelma Language Learning Extension. Kelma Review is unchanged
-(it shows no words; see the end).
+panel, the Immersion app, the Kelma Language Learning Extension and Kelma Review (its Words
+view).
 
 ## Why
 
@@ -47,8 +47,9 @@ That shape causes most of the trouble with words:
    has a KelmaSync user, created on demand, free plans included.
 3. **State is worked out, never copied.** A word's state comes from the live cards of the notes
    linked to it, and the learner's own mark when it is newer.
-4. **One implementation of the rules**: one JavaScript package, run only where state is worked
-   out (the Immersion API, the extension without Kelma).
+4. **One implementation of the rules**: one JavaScript package where state is worked out in
+   JavaScript (the Immersion API, the extension without Kelma), and its Kotlin port in Kelma
+   Review, both checked against one set of fixtures.
 5. **Changes are pushed, not polled**: a snapshot and a cursor, then changes after the cursor.
 
 ## The lexicon
@@ -62,15 +63,15 @@ spellings are one word (true, false, or "maybe" with a confidence).
 
 ### Lemma identity
 
-A lemma's id is stable across lexicon versions:
+A lemma's id is its language and its headword as the net writes it (Arabic script: vowelled),
+with its part of speech only when two lemmas of the net share that headword:
 
 ```
-<language>:<headword>:<part of speech>       de:Haus:noun   ar:عَلَّمَ:verb   ary:شْرَب:verb
+de:Haus      ar:عَلَّمَ      ary:شْرَب      ar:أَنَّ:conj   ar:أَنَّ:verb
 ```
 
-The headword is the net's display headword (Arabic script: the vowelled one). When a later
-lexicon version renames or merges a lemma, its release carries an alias table (old id → new
-id); clients and servers apply it when they load the version.
+When a later lexicon version renames or merges a lemma, its release carries an alias table
+(old id → new id); whoever works state out applies it when it loads the version.
 
 A word the lexicon doesn't know becomes the learner's own lemma (`user:<language>:<word>`),
 with forms they give it.
@@ -78,15 +79,16 @@ with forms they give it.
 ### Delivery
 
 - Versioned files on a CDN (`…/kelma-lexicon@<version>/nets/<code>.json.gz`), 0.3–2.5 MB.
-- Whoever works state out loads the nets it needs: the Immersion API in memory, the
-  extension without Kelma once per language, cached (it works offline with it).
+- Whoever works state out loads the nets it needs: the Immersion API in memory; the extension
+  without Kelma and Kelma Review once per language, cached (they work offline with it).
 - Each release of a client or server pins a lexicon version; the version is part of every
   snapshot, so a client knows when to fetch a newer one.
 
 ## The learner's data
 
-Five tables, in KelmaSync (PostgreSQL). Every row belongs to a user and a language. A link to
-a note that is deleted (in any app) goes when KelmaSync records the deletion.
+Five tables, in KelmaSync (PostgreSQL), and in Kelma Review's database, synced like notes and
+cards (`sync_*` rows and a local outbox). Every row belongs to a user and a language. A link to
+a note that is deleted goes when the deletion is recorded.
 
 | Table | Row | Meaning |
 |---|---|---|
@@ -105,6 +107,7 @@ KelmaSync stores and syncs data; it works nothing out. A word's state is worked 
 whoever uses the data, always with the same code (`@kelma/words`, below):
 
 ```
+Kelma Review ─────────────────────────────▶ KelmaSync      (its synced copy; works state out itself, offline)
 kelmaimmersion.com ┐
 the Immersion app  ├──▶ Immersion API ────▶ KelmaSync      (the API works state out for all three)
 the extension      ┘    (signed in to Kelma)
@@ -160,9 +163,10 @@ last `resolve` and `states` for a video, so it shows colours offline and queues 
 - a word's state from the learner's data (the rules above);
 - the new-lemma dots (a word whose lemma isn't the learner's).
 
-It runs in the Immersion API and the extension without Kelma: the two places that work state
-out. The Immersion apps carry none of it; the copied files (word keys, new-lemma keys,
-known-word merging) leave them.
+It runs in the Immersion API and the extension without Kelma, and, ported to Kotlin, in Kelma
+Review: the places that work state out. The Immersion apps carry none of it; the copied files
+(word keys, new-lemma keys, known-word merging) leave them. Fixtures shared with the Kotlin
+port keep the two the same.
 
 ## Who does what
 
@@ -172,7 +176,8 @@ known-word merging) leave them.
 | **Immersion API** | keeps each learner's data from KelmaSync; Card Maker creates the note and its link in one step; Auto Meaning | for kelmaimmersion.com, the Immersion app and the signed-in extension (`@kelma/words`, the lexicon) | — |
 | **kelmaimmersion.com, the Immersion app, the extension signed in to Kelma** | — | — | `resolve` + `states` from the API; operations through it |
 | **The extension without Kelma** | its own store (the same tables); card schedules from a KelmaSync server, KelmaConnect (Kelma Review on the computer) or AnkiConnect (Anki) | itself (`@kelma/words`) | the same views |
-| **Kelma Review** | unchanged: its notes and cards, synced as today | — | — |
+| **Kelma Review** | its synced tables; operations through its outbox | itself, offline (Kotlin port) | the Words view (below) |
+| **KelmaConnect** | serves Kelma Review's word tables and the same operations | — | — |
 
 What goes away: per-word copies of card state and its refresh, the card mirror and its jobs,
 per-learner Auto Forms, AI word guessing for imported decks (links from the lexicon instead;
@@ -206,15 +211,38 @@ Each step ships on rolling first and is checked there before production.
 3. **The Immersion API**: the learner's data from KelmaSync, states, `resolve`, changes,
    `explain`; the migration tool; its current word endpoints answered from the new model.
 4. **Clients**: kelmaimmersion.com and the extension, then the Immersion app (store release).
-5. **Removal**: the old store's writes, the card mirror, state refresh, Auto Forms, polling.
+5. **Kelma Review**: the word tables and their sync, the Kotlin port, the Words view, links
+   from Browse and the editor; KelmaConnect's words endpoints (store release).
+6. **Removal**: the old store's writes, the card mirror, state refresh, Auto Forms, polling.
 
-## Kelma Review
+## Kelma Review: the Words view
 
-Kelma Review shows no words, so it neither stores nor works out word states: it stays a
-flashcard app, and nothing in this design needs a release of it. If it gains word features
-later (a Words view, lemma statistics, linking a note to its word from Browse), it syncs the
-word tables like notes and cards and runs a Kotlin port of `@kelma/words` checked against the
-package's fixtures.
+Kelma Review gains a **Words** view: on desktop a tab between Browse and Options; on phones an
+item under Stats in the Decks screen's menu (the bottom bar keeps its five tabs). Mockups:
+[desktop](words/words-desktop-classic.jpg) ([Olive](words/words-desktop-olive.jpg)),
+[phone](words/words-phones-classic.jpg) ([Olive](words/words-phones-olive.jpg)).
+
+- **A language at a time** (the languages set on the decks): the words with the four-stage bar
+  (*Unreviewed*, *In Review*, *Memorizing*, *Stable*: the deck colours), and **coverage**: how
+  much of the language's everyday speech the learner's words make up, from the lexicon's
+  subtitle frequencies ("You know 89% of the words in everyday German speech · 116 more common
+  words and it's 90%").
+- **Search by any form** ("Häusern" finds Haus; plain شرب finds شْرَب and شرّب); filters by stage,
+  marked, ignored, without a card; sorted by how common (with the rank: "#156"), recent, stage,
+  A–Z; **next to learn**: the most common words the learner doesn't have, with Make a card.
+- **A word**: headword (German with its article, Arabic vowelled, Darija also in Latin script),
+  part of speech, meaning (editable), pronunciation, rank; why it has its state (its mark, or
+  its notes with each card's stage and due date); its forms as a table (cases × number, tenses
+  × persons); related words (diminutives, phrases: words of their own); for Arabic script, the
+  words its plain spelling can also be; Mark, Link a card, Make a card.
+- **Elsewhere**: a card's word as a chip after answering it; "Teaches: Haus" on a note in
+  Browse and the editor (the linker); words over time, the estimated level and coverage in
+  Stats.
+- **Plain Anki decks**: an imported deck's notes are linked to their words from their fronts
+  with the lexicon (`auto` links), and the learner checks the ones it isn't sure about.
+
+Kelma Review syncs the word tables, loads the nets of its deck languages, and works states out
+with the Kotlin port of `@kelma/words`, offline.
 
 ## Open question
 
