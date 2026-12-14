@@ -78,8 +78,8 @@ with forms they give it.
 ### Delivery
 
 - Versioned files on a CDN (`…/kelma-lexicon@<version>/nets/<code>.json.gz`), 0.3–2.5 MB.
-- Clients fetch a language's net once and cache it (Kelma Review, the Immersion app and the
-  extension work offline with it); servers load the nets they need into memory.
+- Whoever works state out loads the nets it needs: the Immersion API in memory, the
+  extension without Kelma once per language, cached (it works offline with it).
 - Each release of a client or server pins a lexicon version; the version is part of every
   snapshot, so a client knows when to fetch a newer one.
 
